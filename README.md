@@ -2,7 +2,9 @@
 
 A structured `.vimrc` tuned for Go, Python, shell, Docker, and Kubernetes
 work. vim-plug is the plugin manager; YouCompleteMe (with gopls) handles
-completion; ALE handles linting and formatting on save.
+completion; ALE handles linting on save and formatting on demand.
+
+![Completion, docs and references](demo/gif/completion.gif)
 
 ---
 
@@ -17,15 +19,19 @@ completion; ALE handles linting and formatting on save.
 
 ### Navigation and UI
 - NERDTree — file tree, auto-opens on bare `vim`.
-- ctrlp — project-wide fuzzy file finder.
+- ctrlp — project-wide fuzzy file finder on `<C-p>`.
 - vim-anyfold — indent-based folding for all filetypes.
+
+![File tree, fuzzy finder and folding](demo/gif/navigation.gif)
 
 ### Completion and language intelligence
 - YouCompleteMe with gopls LSP for Go.
 - `<Tab>` / `<S-Tab>` cycle the completion menu.
 - `<CR>` confirms the highlighted candidate or inserts newline.
 
-### Linting and formatting (ALE, on save)
+### Linting and formatting (ALE)
+Linters run on save; fixers run when you press `<leader>af`.
+
 | Filetype | Linters | Fixers |
 |---|---|---|
 | Python | flake8 | black, isort |
@@ -35,9 +41,19 @@ completion; ALE handles linting and formatting on save.
 | Kubernetes YAML | yamllint + kubeconform | — |
 | Dockerfile | hadolint | — |
 
+![Lint on save, then fix](demo/gif/lint.gif)
+
+Files with `apiVersion:` and `kind:` are also checked against the Kubernetes
+schemas, with errors shown on the offending line (schemas are downloaded, so
+this needs network access):
+
+![Kubernetes manifest validation](demo/gif/kubernetes.gif)
+
 ### Snippets
 - UltiSnips + vim-snippets.
 - Expand / jump: `<C-j>` forward, `<C-k>` back (Tab is reserved for completion).
+
+![Expanding a snippet](demo/gif/snippets.gif)
 
 ### Editor quality of life
 - 4-space indent, line numbers, UTF-8, ruler.
@@ -53,11 +69,16 @@ completion; ALE handles linting and formatting on save.
 
 Default `<leader>` is `<Space>`.
 
+### Linting (all filetypes)
+| Key | Action |
+|---|---|
+| `<leader>af` | `:ALEFix` — run the fixers for this filetype |
+
 ### Kubernetes (any `.yaml` / `.yml` buffer)
 | Key | Action |
 |---|---|
 | `<leader>ka` | `kubectl apply -f %` |
-| `<leader>kd` | `kubectl delete -f %` |
+| `<leader>kd` | `kubectl delete -f %` (asks first, showing the current context) |
 | `<leader>kD` | `kubectl apply --dry-run=server -f %` |
 | `<leader>kv` | `kubeconform -strict -summary %` |
 | `<leader>ke` | `kubectl explain <word-under-cursor>` |
@@ -92,13 +113,13 @@ Default `<leader>` is `<Space>`.
 Auto-opens when you launch `vim` with no file argument, and Vim quits if NERDTree is the only window left.
 
 ### CtrlP (fuzzy finder)
-| Command | Action |
+| Key / command | Action |
 |---|---|
-| `:CtrlP` | fuzzy-find a file in the project |
-| `:CtrlPBuffer` | fuzzy-find an open buffer |
+| `<C-p>` / `:CtrlP` | fuzzy-find a file in the project |
+| `<leader>b` / `:CtrlPBuffer` | fuzzy-find an open buffer |
 | `:CtrlPMRU` | fuzzy-find a recently-used file |
 
-Lazy-loaded — the plugin is only pulled in once you invoke one of those commands.
+Lazy-loaded — the plugin is only pulled in once you use one of those keys or commands.
 
 ### Folding (vim-anyfold)
 | Key | Action |
@@ -141,7 +162,7 @@ Triggers are deliberately off `<Tab>` so they don't conflict with the completion
 | Category | Plugins | Lazy |
 |---|---|---|
 | UI / Navigation | preservim/nerdtree | on command |
-|                 | kien/ctrlp.vim | on command |
+|                 | ctrlpvim/ctrlp.vim | on command |
 |                 | pseewald/vim-anyfold | eager |
 | Completion / Linting | ycm-core/YouCompleteMe | eager |
 |                      | dense-analysis/ale | eager |
@@ -163,7 +184,7 @@ cd ~/vimrc
 ./setup.sh
 ```
 
-`setup.sh` installs Vim (with Python 3), build deps, Vundle, all plugins,
+`setup.sh` installs Vim (with Python 3), build deps, vim-plug, all plugins,
 YouCompleteMe (with Go / Rust / TS, optionally Java), and the external
 tools listed below.
 
@@ -199,8 +220,12 @@ when `pipx` isn't available.
 
 ## Notes
 
-- Optimized for terminal Vim; works over SSH (clipboard works with
-  `+clipboard` build).
+- Optimized for terminal Vim; works over SSH.
+- The system clipboard needs a `+clipboard` build, or Vim 9.2 with
+  `wl-clipboard` on Wayland (Fedora's terminal Vim has no `+clipboard`).
+- Machine-local YouCompleteMe settings go in `~/.vim/ycm_global_extra_conf.py`;
+  it is loaded only if it exists.
+- The GIFs are recorded from this config: `demo/record.sh` regenerates them.
 - ALE runs on save only — no flicker on every keystroke.
 - YouCompleteMe diagnostics are off; ALE is the single source of truth
   for lint messages.

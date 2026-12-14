@@ -13,6 +13,15 @@ msg()  { printf '==> %s\n' "$*"; }
 warn() { printf '[WARN] %s\n' "$*" >&2; }
 err()  { printf '[ERR] %s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
+have_java17() {
+  local ver
+  have java || return 1
+  ver="$(java -version 2>&1)" || return 1
+  [[ "$ver" =~ version\ \"(1[7-9]|2[0-9]) ]]
+}
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 OS="$(uname -s)"
 PKG=""
@@ -66,14 +75,14 @@ install_base() {
   msg "Installing Vim and build deps..."
   case "$PKG" in
     dnf)
-      $SUDO dnf install -y vim-enhanced gcc-c++ make cmake python3-devel git curl
+      $SUDO dnf install -y vim-enhanced gcc-c++ make cmake python3-devel git curl golang nodejs npm pipx
       ;;
     apt)
       $SUDO apt-get update
-      $SUDO apt-get install -y vim git curl build-essential cmake python3-dev python3-pip pipx
+      $SUDO apt-get install -y vim git curl build-essential cmake python3-dev python3-pip pipx golang nodejs npm
       ;;
     brew)
-      brew install vim git curl cmake python pipx
+      brew install vim git curl cmake python pipx go node
       ;;
   esac
 }
@@ -107,7 +116,7 @@ install_vimrc() {
 
 # --- Java for YCM jdt.ls (optional) ---
 install_java() {
-  if have java && java -version 2>&1 | grep -qE 'version "1[7-9]|version "2[0-9]'; then
+  if have_java17; then
     msg "Java already available: $(java -version 2>&1 | head -1)"
     return
   fi
@@ -137,13 +146,16 @@ build_ycm() {
   git submodule update --init --recursive
   git clean -xfd
 
-  local ycm_flags="--go-completer --rust-completer --ts-completer"
-  if have java && java -version 2>&1 | grep -qE 'version "1[7-9]|version "2[0-9]'; then
+  local ycm_flags="--rust-completer"
+  if have go; then ycm_flags="$ycm_flags --go-completer"; else warn "Go not found; skipping Go completer."; fi
+  if have npm; then ycm_flags="$ycm_flags --ts-completer"; else warn "npm not found; skipping TS completer."; fi
+  if have_java17; then
     ycm_flags="$ycm_flags --java-completer"
     msg "  Java 17+ found — including Java completer."
   else
     msg "  Java 17+ not found — skipping Java completer."
   fi
+  # shellcheck disable=SC2086  # flags are meant to split
   python3 install.py $ycm_flags
 }
 
@@ -206,8 +218,8 @@ install_kubeconform() {
   os="$(os_lower)"
   arch="$(arch_pkg amd64)"
   curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${ver}/kubeconform-${os}-${arch}.tar.gz" \
-    | tar -xz -C /tmp kubeconform
-  $SUDO mv /tmp/kubeconform /usr/local/bin/kubeconform
+    | tar -xz -C "$TMP_DIR" kubeconform
+  $SUDO mv "$TMP_DIR/kubeconform" /usr/local/bin/kubeconform
   msg "  kubeconform ${ver} installed."
 }
 
@@ -220,11 +232,12 @@ install_hadolint() {
   msg "Installing hadolint..."
   local ver os arch
   ver="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/hadolint/hadolint/releases/latest | sed 's@.*/@@')"
-  os="$(uname -s)"
+  os="$(os_lower)"
+  [ "$os" = "darwin" ] && os="macos"
   arch="$(arch_pkg x86_64)"
-  curl -fsSL "https://github.com/hadolint/hadolint/releases/download/${ver}/hadolint-${os}-${arch}" -o /tmp/hadolint
-  chmod +x /tmp/hadolint
-  $SUDO mv /tmp/hadolint /usr/local/bin/hadolint
+  curl -fsSL "https://github.com/hadolint/hadolint/releases/download/${ver}/hadolint-${os}-${arch}" -o "$TMP_DIR/hadolint"
+  chmod +x "$TMP_DIR/hadolint"
+  $SUDO mv "$TMP_DIR/hadolint" /usr/local/bin/hadolint
   msg "  hadolint ${ver} installed."
 }
 
@@ -275,9 +288,9 @@ install_shfmt() {
   ver="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/mvdan/sh/releases/latest | sed 's@.*/@@')"
   os="$(os_lower)"
   arch="$(arch_pkg amd64)"
-  curl -fsSL "https://github.com/mvdan/sh/releases/download/${ver}/shfmt_${ver}_${os}_${arch}" -o /tmp/shfmt
-  chmod +x /tmp/shfmt
-  $SUDO mv /tmp/shfmt /usr/local/bin/shfmt
+  curl -fsSL "https://github.com/mvdan/sh/releases/download/${ver}/shfmt_${ver}_${os}_${arch}" -o "$TMP_DIR/shfmt"
+  chmod +x "$TMP_DIR/shfmt"
+  $SUDO mv "$TMP_DIR/shfmt" /usr/local/bin/shfmt
   msg "  shfmt ${ver} installed."
 }
 
@@ -296,6 +309,11 @@ install_shellcheck
 install_shfmt
 install_tig
 
+case ":$PATH:" in
+  *":$HOME/go/bin:"*) ;;
+  *) warn "Add ~/go/bin to PATH so Vim can find gopls, goimports and staticcheck." ;;
+esac
+
 cat <<'EOF'
 
 All set! Open Vim and verify:
@@ -304,7 +322,7 @@ All set! Open Vim and verify:
 
 K8s keybindings (inside any .yaml/.yml file):
   <leader>ka  kubectl apply -f %
-  <leader>kd  kubectl delete -f %
+  <leader>kd  kubectl delete -f % (asks first)
   <leader>kD  kubectl apply --dry-run=server -f %
   <leader>kv  kubeconform -strict -summary %
   <leader>ke  kubectl explain <word-under-cursor>

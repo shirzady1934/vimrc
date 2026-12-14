@@ -14,7 +14,7 @@ call plug#begin('~/.vim/plugged')
 
 " UI & navigation (lazy-load NERDTree until its command is called)
 Plug 'preservim/nerdtree',  { 'on': ['NERDTreeToggle', 'NERDTree'] }
-Plug 'kien/ctrlp.vim',      { 'on': ['CtrlP', 'CtrlPBuffer', 'CtrlPMRU'] }
+Plug 'ctrlpvim/ctrlp.vim',  { 'on': ['CtrlP', 'CtrlPBuffer', 'CtrlPMRU'] }
 Plug 'pseewald/vim-anyfold'
 
 " Completion, linting, language tooling
@@ -59,6 +59,32 @@ colorscheme desert
 " Editor UX
 " ---------------------------------
 set clipboard=unnamedplus
+" Vim built without +clipboard (e.g. Fedora's terminal vim): use wl-clipboard.
+if !has('clipboard') && has('clipboard_provider')
+      \ && !empty($WAYLAND_DISPLAY) && executable('wl-copy')
+  let s:clip = {'lines': [], 'type': 'v'}
+  function! s:ClipCopy(reg, type, lines) abort
+    let s:clip = {'lines': copy(a:lines), 'type': a:type}
+    let l:text = join(a:lines, "\n") . (a:type ==# 'V' ? "\n" : '')
+    call system('wl-copy >/dev/null 2>&1', l:text)
+  endfunction
+  function! s:ClipPaste(reg) abort
+    let l:text = system('wl-paste --no-newline 2>/dev/null')
+    let l:lines = split(l:text, "\n", 1)
+    let l:type = 'v'
+    if len(l:lines) > 1 && l:lines[-1] ==# ''
+      call remove(l:lines, -1)
+      let l:type = 'V'
+    endif
+    " Our own yank: keep its exact type (blockwise is lost in plain text).
+    return l:lines ==# s:clip.lines ? [s:clip.type, l:lines] : [l:type, l:lines]
+  endfunction
+  let v:clipproviders['wlclip'] = {
+        \ 'copy':  {'+': function('s:ClipCopy'),  '*': function('s:ClipCopy')},
+        \ 'paste': {'+': function('s:ClipPaste'), '*': function('s:ClipPaste')},
+        \ }
+  set clipmethod^=wlclip
+endif
 set ignorecase smartcase incsearch hlsearch
 set hidden
 set splitbelow splitright
@@ -82,13 +108,19 @@ function! s:MaybeAnyFold() abort
     AnyFoldActivate
   endif
 endfunction
-autocmd FileType * call s:MaybeAnyFold()
+augroup anyfold_activate
+  autocmd!
+  autocmd FileType * call s:MaybeAnyFold()
+augroup END
 set foldlevel=99
 
 " ---------------------------------
 " File tree (NERDTree)
 " ---------------------------------
 nnoremap <C-n> :NERDTreeToggle<CR>
+" Fuzzy finder (mapped here because CtrlP itself is lazy-loaded)
+nnoremap <silent> <C-p> :CtrlP<CR>
+nnoremap <silent> <leader>b :CtrlPBuffer<CR>
 
 " Open NERDTree on bare `vim` (no args, not piped via stdin).
 " Wrapped in a function because vim-plug's lazy-load hook consumes
@@ -98,8 +130,12 @@ function! s:NERDTreeOnEmpty() abort
     NERDTree
   endif
 endfunction
-autocmd StdinReadPre * let s:std_in=1
-autocmd VimEnter * call s:NERDTreeOnEmpty()
+augroup nerdtree_auto
+  autocmd!
+  autocmd StdinReadPre * let s:std_in=1
+  autocmd VimEnter * call s:NERDTreeOnEmpty()
+  autocmd BufEnter * call s:CloseIfOnlyNERDTree()
+augroup END
 
 " Close Vim if the only window left is a NERDTree tab.
 function! s:CloseIfOnlyNERDTree() abort
@@ -107,7 +143,6 @@ function! s:CloseIfOnlyNERDTree() abort
     quit
   endif
 endfunction
-autocmd BufEnter * call s:CloseIfOnlyNERDTree()
 
 " ---------------------------------
 " Completion UX (all languages)
@@ -128,6 +163,10 @@ endif
 " YouCompleteMe
 " ---------------------------------
 let g:ycm_confirm_extra_conf = 0
+" Optional machine-local YCM config (e.g. project roots for a monorepo)
+if filereadable(expand('~/.vim/ycm_global_extra_conf.py'))
+  let g:ycm_global_ycm_extra_conf = expand('~/.vim/ycm_global_extra_conf.py')
+endif
 let g:ycm_show_diagnostics_ui = 0
 let g:ycm_filetype_whitelist = { '*': 1 }
 let g:ycm_auto_hover = ''
@@ -154,7 +193,7 @@ let g:ycm_language_server = [
 \]
 
 " ---------------------------------
-" ALE (lint on save + autofix)
+" ALE (lint on save, fix on demand with <leader>af)
 " ---------------------------------
 let g:ale_linters_explicit = 1
 let g:ale_lint_on_text_changed = 'never'
@@ -188,6 +227,8 @@ let g:ale_sign_warning = '!'
 " shfmt: indent with 4 spaces, follow Google shell style
 let g:ale_sh_shfmt_options = '-i 4 -bn -ci'
 
+nnoremap <silent> <leader>af :ALEFix<CR>
+
 highlight clear SignColumn
 
 " ---------------------------------
@@ -201,32 +242,82 @@ augroup END
 
 " Detect Kubernetes manifests (apiVersion: / kind: present) and enable
 " kubeconform linting only for those files.
+" ALE ships no kubeconform linter, so define one here.
+function! KubeconformHandle(buffer, lines) abort
+  try
+    let l:resources = get(json_decode(join(a:lines, '')), 'resources', [])
+  catch
+    return []
+  endtry
+  let l:text = getbufline(a:buffer, 1, '$')
+  let l:items = []
+  for l:res in l:resources
+    " kubeconform gives no line numbers: find the resource's name, then the
+    " offending key below it.
+    let l:name = match(l:text, '\V\^\s\*name:\s\*\["'']\?'
+          \ . escape(get(l:res, 'name', ''), '\') . '\["'']\?\s\*\$')
+    let l:errors = get(l:res, 'validationErrors', [])
+    if empty(l:errors)
+      let l:errors = [{'path': '', 'msg': l:res.msg}]
+    endif
+    for l:err in l:errors
+      let l:keys = filter(split(l:err.path, '/'), 'v:val !~# "^\\d\\+$"')
+      let l:lnum = empty(l:keys) ? -1
+            \ : match(l:text, '\V\^\s\*\(- \)\?' . escape(l:keys[-1], '\') . ':', max([0, l:name]))
+      call add(l:items, {
+            \ 'lnum': max([1, (l:lnum >= 0 ? l:lnum : l:name) + 1]),
+            \ 'type': 'E',
+            \ 'text': (empty(l:err.path) ? '' : l:err.path . ': ') . l:err.msg})
+    endfor
+  endfor
+  return l:items
+endfunction
+
+function! s:DefineKubeconform() abort
+  if exists('s:kubeconform_defined') || !exists(':ALELint') | return | endif
+  let s:kubeconform_defined = 1
+  call ale#linter#Define('yaml', {
+        \ 'name': 'kubeconform',
+        \ 'executable': 'kubeconform',
+        \ 'command': '%e -strict -ignore-missing-schemas -output json -',
+        \ 'callback': 'KubeconformHandle',
+        \ })
+endfunction
+
 function! s:DetectKubernetes() abort
   if search('\v^apiVersion:\s', 'nw') > 0 && search('\v^kind:\s', 'nw') > 0
+    call s:DefineKubeconform()
     let b:ale_linters = ['yamllint', 'kubeconform']
   endif
 endfunction
 
 augroup kubernetes_detect
   autocmd!
-  autocmd BufRead,BufNewFile *.yaml,*.yml call s:DetectKubernetes()
+  autocmd BufRead,BufNewFile,BufWritePre *.yaml,*.yml call s:DetectKubernetes()
 augroup END
 
-" K8s keybindings (only inside YAML buffers that look like manifests)
+function! s:KubectlDelete() abort
+  let l:context = trim(system('kubectl config current-context 2>/dev/null'))
+  if confirm('Delete ' . expand('%') . ' from context "' . l:context . '"?', "&Yes\n&No", 2) == 1
+    execute '!kubectl delete -f ' . shellescape(expand('%'), 1)
+  endif
+endfunction
+
+" K8s keybindings (YAML buffers)
 augroup kubernetes_keys
   autocmd!
   " <leader>ka  — kubectl apply current file
   autocmd FileType yaml nnoremap <buffer> <leader>ka
-        \ :w<CR>:!kubectl apply -f %<CR>
-  " <leader>kd  — kubectl delete current file
+        \ :w<CR>:!kubectl apply -f %:S<CR>
+  " <leader>kd  — kubectl delete current file (asks first)
   autocmd FileType yaml nnoremap <buffer> <leader>kd
-        \ :w<CR>:!kubectl delete -f %<CR>
+        \ :w<CR>:call <SID>KubectlDelete()<CR>
   " <leader>kD  — kubectl dry-run (server) current file
   autocmd FileType yaml nnoremap <buffer> <leader>kD
-        \ :w<CR>:!kubectl apply --dry-run=server -f %<CR>
+        \ :w<CR>:!kubectl apply --dry-run=server -f %:S<CR>
   " <leader>kv  — validate with kubeconform
   autocmd FileType yaml nnoremap <buffer> <leader>kv
-        \ :w<CR>:!kubeconform -strict -summary %<CR>
+        \ :w<CR>:!kubeconform -strict -summary %:S<CR>
   " <leader>ke  — kubectl explain word under cursor
   autocmd FileType yaml nnoremap <buffer> <leader>ke
         \ :!kubectl explain <cword><CR>
@@ -254,10 +345,10 @@ augroup shell_ft
   autocmd BufRead,BufNewFile *.bash setlocal filetype=bash
   " <leader>sr  — run current shell script
   autocmd FileType sh,bash nnoremap <buffer> <leader>sr
-        \ :w<CR>:!bash %<CR>
+        \ :w<CR>:!bash %:S<CR>
   " <leader>sc  — shellcheck current file (explicit, without ALE)
   autocmd FileType sh,bash nnoremap <buffer> <leader>sc
-        \ :w<CR>:!shellcheck %<CR>
+        \ :w<CR>:!shellcheck %:S<CR>
 augroup END
 
 " ---------------------------------
@@ -328,26 +419,26 @@ set laststatus=2
 
 " Function: dashed line only for windows that have another window below
 function! s:UpdateDashedSeparators() abort
-  let l:cur = winnr()
-  " Visit each window and set its statusline
+  " Never switch windows here (no `wincmd w`): this runs from WinEnter /
+  " BufWinEnter, and hopping windows while e.g. YCM opens the quickfix list
+  " fails with E788 and breaks gr / GoToReferences.
   for l:w in range(1, winnr('$'))
-    execute l:w . 'wincmd w'
-    " If there is a window below this one, draw dashes. Otherwise clear it.
-    if winnr('j') != winnr()
-      setlocal statusline=%{repeat('-',winwidth(0))}
-    else
-      setlocal statusline=
-    endif
+    let l:id = win_getid(l:w)
+    let l:has_below = trim(win_execute(l:id, "echon winnr('j') != winnr()")) ==# '1'
+    call setwinvar(l:w, '&statusline',
+          \ l:has_below ? "%{repeat('-',winwidth(0))}" : '')
   endfor
-  " Go back to the original window
-  execute l:cur . 'wincmd w'
 endfunction
 
 augroup OnlyMiddleDashed
   autocmd!
   autocmd VimEnter,WinEnter,WinLeave,BufWinEnter,VimResized * call s:UpdateDashedSeparators()
+  " WinClosed fires before the window is gone, so update once it has closed
+  if exists('##WinClosed')
+    autocmd WinClosed * call timer_start(0, {-> s:UpdateDashedSeparators()})
+  endif
 augroup END
 
 " No colors; keep separators plain
-highlight StatusLine   cterm=NONE ctermfg=NONE ctermbg=NONE
-highlight StatusLineNC cterm=NONE ctermfg=NONE ctermbg=NONE
+highlight StatusLine   term=NONE cterm=NONE ctermfg=NONE ctermbg=NONE gui=NONE guifg=NONE guibg=NONE
+highlight StatusLineNC term=NONE cterm=NONE ctermfg=NONE ctermbg=NONE gui=NONE guifg=NONE guibg=NONE
