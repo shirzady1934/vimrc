@@ -367,16 +367,29 @@ augroup go_keys
   autocmd FileType go nmap <buffer> gd <Plug>(go-def)
   autocmd FileType go nmap <buffer> gr <Plug>(go-referrers)
   autocmd FileType go nmap <buffer> K  <Plug>(go-doc)
+  " <leader>rn  — rename the symbol under the cursor (asks for the name)
+  autocmd FileType go nmap <buffer> <leader>rn <Plug>(go-rename)
 augroup END
 
 " ---------------------------------
 " Python (YCM-based)
 " ---------------------------------
+function! s:YcmRename() abort
+  let l:old = expand('<cword>')
+  let l:new = trim(input('Rename ' . l:old . ' to: ', l:old))
+  redraw
+  if !empty(l:new) && l:new !=# l:old
+    execute 'YcmCompleter RefactorRename ' . l:new
+  endif
+endfunction
+
 augroup python_keys
   autocmd!
   autocmd FileType python nnoremap <buffer> gd :YcmCompleter GoTo<CR>
   autocmd FileType python nnoremap <buffer> gr :YcmCompleter GoToReferences<CR>
   autocmd FileType python nnoremap <buffer> K  :YcmCompleter GetDoc<CR>
+  " <leader>rn  — rename the symbol under the cursor (asks for the name)
+  autocmd FileType python nnoremap <buffer> <silent> <leader>rn :call <SID>YcmRename()<CR>
 augroup END
 
 " ---------------------------------

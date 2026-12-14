@@ -95,6 +95,7 @@ Default `<leader>` is `<Space>`.
 | `gd` | go to definition (`vim-go`) |
 | `gr` | find references |
 | `K` | doc lookup (popup) |
+| `<leader>rn` | rename symbol (asks for the new name) |
 | `<C-d>` / `<C-u>` | scroll doc popup |
 
 ### Python (`.py`, via YCM)
@@ -103,6 +104,7 @@ Default `<leader>` is `<Space>`.
 | `gd` | `YcmCompleter GoTo` |
 | `gr` | `YcmCompleter GoToReferences` |
 | `K` | `YcmCompleter GetDoc` |
+| `<leader>rn` | `YcmCompleter RefactorRename` (asks for the new name) |
 
 ### NERDTree (file tree)
 | Key | Action |
